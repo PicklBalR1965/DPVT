@@ -30,7 +30,9 @@ function build(ics, now = new Date()) {
     const key = title + '|' + s.toISOString();
     if (seen.has(key)) continue;
     seen.add(key);
-    list.push({ title, start: et(s), end: e ? et(e) : null });
+    const cat = field(b, 'CATEGORIES').replace(/^\d+:\s*/, '');
+    const rooms = field(b, 'DESCRIPTION');
+    list.push({ title, start: et(s), end: e ? et(e) : null, cat, where: /indoor/i.test(rooms) && !/outdoor/i.test(rooms) ? 'Indoor' : /outdoor/i.test(rooms) && !/indoor/i.test(rooms) ? 'Outdoor' : '' });
   }
   list.sort((a, b) => a.start.localeCompare(b.start));
   return { updated: now.toISOString(), events: list };
