@@ -1,9 +1,21 @@
 name: court-shots
 
+# GitHub only runs "schedule" jobs when it has spare capacity, and for this repo that meant one run every
+# 6 to 9 hours instead of every 30 minutes, so the court pictures and the website's Booked/Open labels went stale.
+# Fix: each run keeps refreshing every 10 minutes for about 5.5 hours, then starts the next run itself.
+# The hourly schedule below is only a safety net that restarts the chain if it is ever broken.
+
 on:
   schedule:
-    - cron: '*/30 9-23,0-3 * * *'    # every 30 min, roughly 5am-midnight Eastern
+    - cron: '17 * * * *'
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'How long this run keeps refreshing (minutes)'
+        default: '330'
+      chain:
+        description: 'Start the next run when this one ends (true/false)'
+        default: 'true'
   push:
     paths:
       - 'tools/court-shots.js'
@@ -11,15 +23,17 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
+# One run at a time. A newer run waits (and replaces any older waiting run) instead of cancelling the running one.
 concurrency:
   group: court-shots
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   shots:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
 
@@ -35,17 +49,37 @@ jobs:
       - name: Get previous pictures (kept if a capture fails)
         run: git clone --depth 1 --branch shots "https://github.com/${{ github.repository }}.git" prev || mkdir -p prev
 
-      - name: Take screenshots
-        run: node tools/court-shots.js
-
-      - name: Publish to the shots branch
-        if: always()
+      - name: Refresh every 10 minutes
+        env:
+          MINUTES: ${{ github.event.inputs.minutes || '330' }}
         run: |
-          cd out
-          git init -q -b shots
-          git config user.name "court-shots bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add -A
-          git commit -q -m "court screenshots $(date -u +%FT%TZ)"
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-          git push -f origin shots
+          END=$(( $(date +%s) + MINUTES * 60 ))
+          while true; do
+            HOUR=$(TZ=America/New_York date +%-H)
+            if [ "$HOUR" -ge 5 ]; then   # courts are not scheduled overnight (Eastern time)
+              node tools/court-shots.js || echo "capture failed, keeping the previous pictures"
+              (
+                cd out
+                git init -q -b shots
+                git config user.name "court-shots bot"
+                git config user.email "actions@users.noreply.github.com"
+                git add -A
+                git commit -q -m "court screenshots $(date -u +%FT%TZ)"
+                git remote remove origin 2>/dev/null || true
+                git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+                git push -f origin shots
+              ) || echo "publish failed, will try again next pass"
+              # the next pass starts from what was just captured
+              rm -rf prev && mkdir -p prev && cp out/*.jpg out/*.json prev/ 2>/dev/null || true
+            else
+              echo "overnight, skipping"
+            fi
+            [ "$(date +%s)" -ge "$END" ] && break
+            sleep 600
+          done
+
+      - name: Start the next run
+        if: always() && github.event_name != 'push' && github.event.inputs.chain != 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run court-shots.yml --repo "${{ github.repository }}" --ref "${{ github.event.repository.default_branch }}" -f minutes=330
