@@ -51,7 +51,7 @@ jobs:
 
       - name: Refresh every 10 minutes
         env:
-          MINUTES: ${{ github.event.inputs.minutes || '330' }}
+          MINUTES: ${{ github.event_name == 'push' && '0' || github.event.inputs.minutes || '330' }}
         run: |
           END=$(( $(date +%s) + MINUTES * 60 ))
           while true; do
